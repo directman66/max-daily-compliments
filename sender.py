@@ -27,7 +27,7 @@ from typing import Any
 
 from pymax import Client, ExtraConfig
 
-VERSION = "v1.4"
+VERSION = "v2.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -40,13 +40,12 @@ TEST_TEXT = "✅ Тестовое сообщение от ежедневного
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "phone": "",            # номер телефона вашего аккаунта MAX, например "+79991234567"
-    "schedule": {           # расписание отправки
+    "schedule": {           # расписание по умолчанию (для получателей без своего)
         "type": "daily",        # daily | interval | cron
         "time": "09:00",        # для daily: время отправки ЧЧ:ММ
         "every_minutes": 60,    # для interval: интервал в минутах
         "cron": "",             # для cron: выражение, например "*/5 * * * *"
     },
-    "dedup": "daily",       # защита от повторов: daily = раз в день, none = каждый запуск
     "connect_timeout": 90,  # сек. на подключение и вход
     "send_timeout": 60,     # сек. на отправку одного сообщения
 }
@@ -259,6 +258,92 @@ def cron_due_now(expr: str) -> tuple[bool, str]:
     return due, f"последнее срабатывание {last:%d.%m %H:%M}"
 
 
+# -------------------------- расписания получателей ---------------------------
+
+def parse_iso(value: Any) -> datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def minute_floor(dt: datetime) -> datetime:
+    return dt.replace(second=0, microsecond=0)
+
+
+def recipient_schedule(rec: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    """Личное расписание получателя; если его нет — глобальное из config.json."""
+    own = rec.get("schedule")
+    if isinstance(own, dict) and own:
+        return own
+    default = {"type": "daily", "time": "09:00", "every_minutes": 60, "cron": ""}
+    merged = dict(default)
+    merged.update(cfg.get("schedule") or {})
+    return merged
+
+
+def schedule_label(rec: dict[str, Any], cfg: dict[str, Any]) -> str:
+    own = rec.get("schedule")
+    if isinstance(own, dict) and own:
+        return schedule_description({"schedule": own})
+    return f"глобальное ({schedule_description(cfg)})"
+
+
+def due_for_recipient(
+    rec: dict[str, Any],
+    rstate: dict[str, Any],
+    cfg: dict[str, Any],
+    now: datetime,
+) -> tuple[bool, str]:
+    """Пора ли отправлять получателю по его расписанию.
+
+    Логика устойчива к «догоняющим» запускам после выключенного ПК:
+    окно проверок ограничено последним запуском (last_checked),
+    а отправка фиксируется в last_sent_date/last_sent_at.
+    """
+    s = recipient_schedule(rec, cfg)
+    stype = str(s.get("type") or "daily").lower()
+
+    if stype == "interval":
+        try:
+            every = max(1, int(s.get("every_minutes") or 60))
+        except (TypeError, ValueError):
+            every = 60
+        anchor = parse_iso(rstate.get("last_sent_at"))
+        if anchor is None:
+            return True, "первая отправка"
+        delta = minute_floor(now) - minute_floor(anchor)
+        return delta.total_seconds() >= every * 60, f"прошло {delta}"
+
+    if stype == "cron":
+        expr = str(s.get("cron") or "")
+        if not expr:
+            return False, "cron-выражение не задано"
+        start = parse_iso(rstate.get("last_checked")) or (now - timedelta(minutes=1))
+        try:
+            from croniter import croniter
+
+            it = croniter(expr, start)
+            nxt = it.get_next(datetime)
+        except ImportError:
+            return False, "не установлена библиотека croniter — запустите 1_install.bat"
+        except Exception as exc:  # noqa: BLE001
+            return False, f"неверное cron-выражение: {exc}"
+        return nxt <= now, f"следующее срабатывание {nxt:%d.%m %H:%M}"
+
+    # daily
+    time_str = str(s.get("time") or "09:00")
+    try:
+        hh, mm = (int(part) for part in time_str.split(":"))
+    except ValueError:
+        hh, mm = 9, 0
+    fire = now.replace(hour=hh % 24, minute=mm % 60, second=0, microsecond=0)
+    sent_today = rstate.get("last_sent_date") == now.date().isoformat()
+    return (not sent_today) and now >= fire, f"ежедневно в {hh:02d}:{mm:02d}"
+
+
 # --------------------------------- подключение --------------------------------
 
 def build_client(cfg: dict[str, Any], log_level: str = "WARNING") -> Client:
@@ -455,26 +540,17 @@ async def cmd_test(name: str = "") -> int:
 
 
 async def cmd_send() -> int:
-    """Режим планировщика: рассылка по расписанию, одна фаза каждому получателю."""
+    """Режим планировщика: запускается часто и сам решает, кому пора по расписанию."""
     cfg = load_config()
     migrate_legacy_config(cfg)
-
-    stype = schedule_type(cfg)
-    if stype == "cron":
-        due, why = cron_due_now(str((cfg.get("schedule") or {}).get("cron") or ""))
-        if not due:
-            logger.info("Cron: сейчас не время отправки (%s)", why)
-            return 0
-        logger.info("Cron: время отправки (%s)", why)
-
     recipients = load_recipients()
     if not recipients:
         logger.info("Получателей нет — отправлять некому. Запустите: python sender.py config")
         return 0
 
     state = load_state()
-    today = date.today().isoformat()
-    dedup = dedup_mode(cfg)
+    now = datetime.now()
+    today = now.date().isoformat()
     sent, skipped, failed = 0, 0, 0
 
     client = build_client(cfg)
@@ -489,9 +565,12 @@ async def cmd_send() -> int:
         for rec in recipients:
             name = str(rec.get("name") or "?")
             rstate = state_for(state, name)
-            if dedup == "daily" and (rstate.get("last_sent_date") or rstate.get("last_sent")) == today:
+
+            due, why = due_for_recipient(rec, rstate, cfg, now)
+            rstate["last_checked"] = now.isoformat(timespec="seconds")
+            if not due:
                 skipped += 1
-                logger.info("«%s» — сегодня уже отправлялось, пропускаю", name)
+                logger.info("«%s» — вне расписания (%s)", name, why)
                 continue
 
             try:
@@ -514,7 +593,6 @@ async def cmd_send() -> int:
             if result == "ok":
                 rstate["last_sent_date"] = today
                 rstate["last_sent_at"] = datetime.now().isoformat(timespec="seconds")
-                save_state(state)
                 sent += 1
                 logger.info("Отправлено «%s»: %s", name, phrase)
             else:
@@ -525,11 +603,12 @@ async def cmd_send() -> int:
                 changed_recipients = True
     finally:
         await close_client(client)
+        save_state(state)
         if changed_recipients:
             save_recipients(recipients)
 
     logger.info(
-        "Итог: отправлено %d, уже было %d, с ошибками %d (всего %d)",
+        "Итог: отправлено %d, вне расписания %d, с ошибками %d (всего %d)",
         sent, skipped, failed, len(recipients),
     )
     return 0 if failed == 0 else 1
@@ -537,7 +616,7 @@ async def cmd_send() -> int:
 
 # -------------------------------- конфигуратор --------------------------------
 
-def show_recipients(recipients: list[dict[str, Any]]) -> None:
+def show_recipients(recipients: list[dict[str, Any]], cfg: dict[str, Any]) -> None:
     if not recipients:
         print("\nПолучателей пока нет — добавьте первого (пункт 2).\n")
         return
@@ -551,12 +630,14 @@ def show_recipients(recipients: list[dict[str, Any]]) -> None:
         phone = rec.get("phone") or "—"
         chat_id = rec.get("chat_id") or "найдём сами"
         print(f"{i}. {rec.get('name')} | тел: {phone} | chat_id: {chat_id} | "
-              f"фразы: {path.name} ({count} шт.)")
+              f"фразы: {path.name} ({count} шт.) | расписание: {schedule_label(rec, cfg)}")
     print()
 
 
-def select_recipient(recipients: list[dict[str, Any]]) -> dict[str, Any] | None:
-    show_recipients(recipients)
+def select_recipient(
+    recipients: list[dict[str, Any]], cfg: dict[str, Any]
+) -> dict[str, Any] | None:
+    show_recipients(recipients, cfg)
     if not recipients:
         return None
     raw = input("Номер получателя (Enter — отмена): ").strip()
@@ -582,7 +663,46 @@ def edit_phrases_file(rec: dict[str, Any]) -> None:
     print(f"Готово. Фраз в файле: {count}")
 
 
+def ask_schedule(default_desc: str) -> dict[str, Any] | None:
+    """Спрашивает личное расписание получателя. None — использовать глобальное."""
+    print(f"\nЛичное расписание получателя (глобальное сейчас: {default_desc}):")
+    print("1 — Как глобальное")
+    print("2 — Раз в день в ЧЧ:ММ")
+    print("3 — Каждые N минут")
+    print("4 — Cron-выражение")
+    choice = input("Выбор: ").strip()
+    if choice == "2":
+        raw = prompt("Время ЧЧ:ММ", "09:00")
+        try:
+            time_str = datetime.strptime(raw, "%H:%M").strftime("%H:%M")
+        except ValueError:
+            print("Неверный формат — оставил(а) глобальное расписание.")
+            return None
+        return {"type": "daily", "time": time_str, "every_minutes": 60, "cron": ""}
+    if choice == "3":
+        raw = prompt("Интервал в минутах", "60")
+        if not raw.isdigit() or int(raw) < 1:
+            print("Нужно целое число минут — оставил(а) глобальное расписание.")
+            return None
+        return {"type": "interval", "time": "09:00", "every_minutes": int(raw), "cron": ""}
+    if choice == "4":
+        raw = prompt("Cron-выражение", "*/5 * * * *")
+        try:
+            from croniter import croniter
+
+            croniter(raw, datetime.now())
+        except ImportError:
+            print("Не установлена библиотека croniter — запустите 1_install.bat.")
+            return None
+        except Exception as exc:  # noqa: BLE001
+            print(f"Неверное cron-выражение: {exc}")
+            return None
+        return {"type": "cron", "time": "09:00", "every_minutes": 1, "cron": raw}
+    return None
+
+
 def add_recipient() -> None:
+    cfg = load_config()
     recipients = load_recipients()
     name = prompt("Имя/метка получателя (например «Аня»)")
     if not name:
@@ -599,12 +719,16 @@ def add_recipient() -> None:
     default_file = f"phrases_{slugify(name)}.txt"
     phrases_file = prompt("Файл фраз для этого получателя", default_file)
 
-    rec = {
+    rec: dict[str, Any] = {
         "name": name,
         "phone": phone,
         "chat_id": int(chat_id) if chat_id.isdigit() else None,
         "phrases_file": phrases_file,
     }
+    schedule = ask_schedule(schedule_description(cfg))
+    if schedule is not None:
+        rec["schedule"] = schedule
+
     recipients.append(rec)
     save_recipients(recipients)
     print(f"Сохранено. Получателей теперь: {len(recipients)}")
@@ -620,14 +744,15 @@ def add_recipient() -> None:
 
 
 def edit_recipient() -> None:
+    cfg = load_config()
     recipients = load_recipients()
     if not recipients:
         print("Получателей нет.")
         return
-    rec = select_recipient(recipients)
+    rec = select_recipient(recipients, cfg)
     if rec is None:
         return
-    print("Что изменить: 1-имя, 2-телефон, 3-chat_id, 4-файл фраз")
+    print("Что изменить: 1-имя, 2-телефон, 3-chat_id, 4-файл фраз, 5-расписание")
     what = input("Выбор: ").strip()
     if what == "1":
         new_name = prompt("Новое имя", rec.get("name", ""))
@@ -640,6 +765,13 @@ def edit_recipient() -> None:
         rec["chat_id"] = int(raw) if raw.isdigit() else None
     elif what == "4":
         rec["phrases_file"] = prompt("Имя файла фраз", rec.get("phrases_file", ""))
+    elif what == "5":
+        schedule = ask_schedule(schedule_label(rec, cfg))
+        if schedule is None:
+            rec.pop("schedule", None)
+            print("Теперь используется глобальное расписание.")
+        else:
+            rec["schedule"] = schedule
     else:
         print("Не понял выбор.")
         return
@@ -648,11 +780,12 @@ def edit_recipient() -> None:
 
 
 def delete_recipient() -> None:
+    cfg = load_config()
     recipients = load_recipients()
     if not recipients:
         print("Получателей нет.")
         return
-    rec = select_recipient(recipients)
+    rec = select_recipient(recipients, cfg)
     if rec is None:
         return
     if confirm(f"Удалить «{rec['name']}»? (файл фраз останется на диске)"):
@@ -745,7 +878,7 @@ def config_menu() -> int:
         print("4 — Удалить получателя")
         print("5 — Редактировать фразы получателя (Блокнот)")
         print("6 — Тестовая отправка получателю")
-        print("7 — Настроить расписание (время / интервал / cron)")
+        print("7 — Глобальное расписание (для получателей без своего)")
         print("8 — Установить / обновить ежедневную задачу")
         print("9 — Удалить ежедневную задачу")
         print("0 — Выход")
@@ -754,7 +887,7 @@ def config_menu() -> int:
         except EOFError:
             break
         if choice == "1":
-            show_recipients(recipients)
+            show_recipients(recipients, cfg)
         elif choice == "2":
             add_recipient()
         elif choice == "3":
@@ -763,7 +896,7 @@ def config_menu() -> int:
             delete_recipient()
         elif choice == "5":
             if recipients:
-                rec = select_recipient(recipients)
+                rec = select_recipient(recipients, cfg)
                 if rec:
                     edit_phrases_file(rec)
             else:

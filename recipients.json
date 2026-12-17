@@ -1,0 +1,14 @@
+[
+  {
+    "name": "Катюша",
+    "phone": "+79122300479",
+    "chat_id": null,
+    "phrases_file": "phrases_Катюша.txt"
+  },
+  {
+    "name": "Тестовый",
+    "phone": "+79122962262",
+    "chat_id": 0,
+    "phrases_file": "phrases_Тестовый.txt"
+  }
+]

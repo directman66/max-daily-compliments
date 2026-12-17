@@ -1,0 +1,21 @@
+2026-12-17 17:14:57,378 ERROR Критическая ошибка: В config.json не указан номер телефона (phone). Запустите: python sender.py setup
+Traceback (most recent call last):
+  File "C:\1\max-daily-compliments\sender.py", line 844, in main
+    return asyncio.run(cmd_send())
+           ~~~~~~~~~~~^^^^^^^^^^^^
+  File "C:\Users\Дмитрий\AppData\Local\Programs\Python\Python313\Lib\asyncio\runners.py", line 196, in run
+    return runner.run(main)
+           ~~~~~~~~~~^^^^^^
+  File "C:\Users\Дмитрий\AppData\Local\Programs\Python\Python313\Lib\asyncio\runners.py", line 119, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "C:\Users\Дмитрий\AppData\Local\Programs\Python\Python313\Lib\asyncio\base_events.py", line 726, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "C:\1\max-daily-compliments\sender.py", line 480, in cmd_send
+    client = build_client(cfg)
+  File "C:\1\max-daily-compliments\sender.py", line 267, in build_client
+    raise ValueError(
+        "В config.json не указан номер телефона (phone). Запустите: python sender.py setup"
+    )
+ValueError: В config.json не указан номер телефона (phone). Запустите: python sender.py setup

@@ -1,0 +1,12 @@
+{
+  "phone": "",
+  "schedule": {
+    "type": "interval",
+    "time": "09:00",
+    "every_minutes": 300,
+    "cron": ""
+  },
+  "dedup": "none",
+  "connect_timeout": 90,
+  "send_timeout": 60
+}
