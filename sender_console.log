@@ -1,3 +1,0 @@
-sender.py v1.4 | патч стикеров: OK
-
-Ошибка: В config.json не указан номер телефона (phone). Запустите: python sender.py setup

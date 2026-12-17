@@ -27,7 +27,7 @@ from typing import Any
 
 from pymax import Client, ExtraConfig
 
-VERSION = "v2.0"
+VERSION = "v2.1"
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -40,12 +40,7 @@ TEST_TEXT = "✅ Тестовое сообщение от ежедневного
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "phone": "",            # номер телефона вашего аккаунта MAX, например "+79991234567"
-    "schedule": {           # расписание по умолчанию (для получателей без своего)
-        "type": "daily",        # daily | interval | cron
-        "time": "09:00",        # для daily: время отправки ЧЧ:ММ
-        "every_minutes": 60,    # для interval: интервал в минутах
-        "cron": "",             # для cron: выражение, например "*/5 * * * *"
-    },
+    "default_cron": "0 9 * * *",  # cron получателя без личного расписания (каждый день в 09:00)
     "connect_timeout": 90,  # сек. на подключение и вход
     "send_timeout": 60,     # сек. на отправку одного сообщения
 }
@@ -215,50 +210,7 @@ def slugify(name: str) -> str:
     return slug or "recip"
 
 
-# --------------------------------- расписание ---------------------------------
-
-def schedule_type(cfg: dict[str, Any]) -> str:
-    return str((cfg.get("schedule") or {}).get("type") or "daily").lower()
-
-
-def dedup_mode(cfg: dict[str, Any]) -> str:
-    """daily = не чаще раза в день; none = отправлять на каждом запуске задачи."""
-    value = cfg.get("dedup")
-    if value in ("daily", "none"):
-        return str(value)
-    # Не задано явно — безопасное поведение по типу расписания
-    return "daily" if schedule_type(cfg) == "daily" else "none"
-
-
-def schedule_description(cfg: dict[str, Any]) -> str:
-    stype = schedule_type(cfg)
-    s = cfg.get("schedule") or {}
-    if stype == "interval":
-        return f"каждые {s.get('every_minutes', 60)} мин"
-    if stype == "cron":
-        return f"cron: {s.get('cron', '')}"
-    return f"ежедневно в {s.get('time', '09:00')}"
-
-
-def cron_due_now(expr: str) -> tuple[bool, str]:
-    """Проверяет, совпадает ли текущая минута с cron-выражением."""
-    if not expr.strip():
-        return False, "cron-выражение не задано"
-    try:
-        from croniter import croniter
-    except ImportError:
-        return False, "не установлена библиотека croniter — запустите 1_install.bat"
-    floor = datetime.now().replace(second=0, microsecond=0)
-    try:
-        it = croniter(expr, floor + timedelta(seconds=1))
-        last = it.get_prev(datetime)
-    except Exception as exc:  # noqa: BLE001
-        return False, f"неверное cron-выражение: {exc}"
-    due = last == floor
-    return due, f"последнее срабатывание {last:%d.%m %H:%M}"
-
-
-# -------------------------- расписания получателей ---------------------------
+# --------------------------------- расписания ---------------------------------
 
 def parse_iso(value: Any) -> datetime | None:
     if not value or not isinstance(value, str):
@@ -269,26 +221,49 @@ def parse_iso(value: Any) -> datetime | None:
         return None
 
 
-def minute_floor(dt: datetime) -> datetime:
-    return dt.replace(second=0, microsecond=0)
+def effective_cron(rec: dict[str, Any], cfg: dict[str, Any]) -> str:
+    """Cron получателя; если своего нет — cron по умолчанию из config.json."""
+    return str(rec.get("cron") or cfg.get("default_cron") or "")
 
 
-def recipient_schedule(rec: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
-    """Личное расписание получателя; если его нет — глобальное из config.json."""
-    own = rec.get("schedule")
-    if isinstance(own, dict) and own:
-        return own
-    default = {"type": "daily", "time": "09:00", "every_minutes": 60, "cron": ""}
-    merged = dict(default)
-    merged.update(cfg.get("schedule") or {})
-    return merged
+def cron_from_legacy(s: dict[str, Any]) -> str:
+    """Преобразует старые расписания v1.x (daily/interval) в cron-выражение."""
+    stype = str((s or {}).get("type") or "daily").lower()
+    if stype == "interval":
+        try:
+            every = int((s or {}).get("every_minutes") or 60)
+        except (TypeError, ValueError):
+            every = 60
+        if every == 60:
+            return "0 * * * *"
+        if 1 <= every <= 59 and 60 % every == 0:
+            return f"*/{every} * * * *"
+        return "0 9 * * *"
+    time_str = str((s or {}).get("time") or "09:00")
+    try:
+        hh, mm = (int(part) for part in time_str.split(":"))
+    except ValueError:
+        hh, mm = 9, 0
+    return f"{mm % 60} {hh % 24} * * *"
 
 
-def schedule_label(rec: dict[str, Any], cfg: dict[str, Any]) -> str:
-    own = rec.get("schedule")
-    if isinstance(own, dict) and own:
-        return schedule_description({"schedule": own})
-    return f"глобальное ({schedule_description(cfg)})"
+def migrate_to_cron(cfg: dict[str, Any]) -> None:
+    """Получателям без cron назначает выражение из старого расписания v1.x."""
+    legacy = cfg.get("schedule") or {}
+    recipients = load_recipients()
+    changed = False
+    for rec in recipients:
+        if not rec.get("cron"):
+            rec["cron"] = cron_from_legacy(rec.get("schedule") or legacy)
+            changed = True
+            logger.info("«%s»: расписание перенесено в cron «%s»", rec.get("name"), rec["cron"])
+    if changed:
+        save_recipients(recipients)
+    # Старые ключи расписаний v1.x больше нигде не используются — прибираем
+    if "schedule" in cfg or "dedup" in cfg:
+        cfg.pop("schedule", None)
+        cfg.pop("dedup", None)
+        save_config(cfg)
 
 
 def due_for_recipient(
@@ -297,51 +272,25 @@ def due_for_recipient(
     cfg: dict[str, Any],
     now: datetime,
 ) -> tuple[bool, str]:
-    """Пора ли отправлять получателю по его расписанию.
+    """Пора ли отправлять получателю по его cron-расписанию.
 
-    Логика устойчива к «догоняющим» запускам после выключенного ПК:
-    окно проверок ограничено последним запуском (last_checked),
-    а отправка фиксируется в last_sent_date/last_sent_at.
+    Окно проверок ограничено последним запуском (last_checked), поэтому
+    «догоняющий» запуск после выключенного ПК даёт одну отправку, а не залп.
     """
-    s = recipient_schedule(rec, cfg)
-    stype = str(s.get("type") or "daily").lower()
-
-    if stype == "interval":
-        try:
-            every = max(1, int(s.get("every_minutes") or 60))
-        except (TypeError, ValueError):
-            every = 60
-        anchor = parse_iso(rstate.get("last_sent_at"))
-        if anchor is None:
-            return True, "первая отправка"
-        delta = minute_floor(now) - minute_floor(anchor)
-        return delta.total_seconds() >= every * 60, f"прошло {delta}"
-
-    if stype == "cron":
-        expr = str(s.get("cron") or "")
-        if not expr:
-            return False, "cron-выражение не задано"
-        start = parse_iso(rstate.get("last_checked")) or (now - timedelta(minutes=1))
-        try:
-            from croniter import croniter
-
-            it = croniter(expr, start)
-            nxt = it.get_next(datetime)
-        except ImportError:
-            return False, "не установлена библиотека croniter — запустите 1_install.bat"
-        except Exception as exc:  # noqa: BLE001
-            return False, f"неверное cron-выражение: {exc}"
-        return nxt <= now, f"следующее срабатывание {nxt:%d.%m %H:%M}"
-
-    # daily
-    time_str = str(s.get("time") or "09:00")
+    expr = effective_cron(rec, cfg)
+    if not expr:
+        return False, "cron-расписание не задано"
+    start = parse_iso(rstate.get("last_checked")) or (now - timedelta(minutes=2))
     try:
-        hh, mm = (int(part) for part in time_str.split(":"))
-    except ValueError:
-        hh, mm = 9, 0
-    fire = now.replace(hour=hh % 24, minute=mm % 60, second=0, microsecond=0)
-    sent_today = rstate.get("last_sent_date") == now.date().isoformat()
-    return (not sent_today) and now >= fire, f"ежедневно в {hh:02d}:{mm:02d}"
+        from croniter import croniter
+
+        it = croniter(expr, start)
+        nxt = it.get_next(datetime)
+    except ImportError:
+        return False, "не установлена библиотека croniter — запустите 1_install.bat"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"неверное cron-выражение: {exc}"
+    return nxt <= now, f"следующее срабатывание {nxt:%d.%m %H:%M}"
 
 
 # --------------------------------- подключение --------------------------------
@@ -505,6 +454,7 @@ async def send_text(client: Client, cfg: dict[str, Any], rec: dict[str, Any], te
 async def cmd_test(name: str = "") -> int:
     cfg = load_config()
     migrate_legacy_config(cfg)
+    migrate_to_cron(cfg)
     recipients = load_recipients()
     if not recipients:
         print("Получателей пока нет. Добавьте: python sender.py config")
@@ -543,6 +493,7 @@ async def cmd_send() -> int:
     """Режим планировщика: запускается часто и сам решает, кому пора по расписанию."""
     cfg = load_config()
     migrate_legacy_config(cfg)
+    migrate_to_cron(cfg)
     recipients = load_recipients()
     if not recipients:
         logger.info("Получателей нет — отправлять некому. Запустите: python sender.py config")
@@ -630,7 +581,7 @@ def show_recipients(recipients: list[dict[str, Any]], cfg: dict[str, Any]) -> No
         phone = rec.get("phone") or "—"
         chat_id = rec.get("chat_id") or "найдём сами"
         print(f"{i}. {rec.get('name')} | тел: {phone} | chat_id: {chat_id} | "
-              f"фразы: {path.name} ({count} шт.) | расписание: {schedule_label(rec, cfg)}")
+              f"фразы: {path.name} ({count} шт.) | cron: «{effective_cron(rec, cfg)}»")
     print()
 
 
@@ -663,42 +614,23 @@ def edit_phrases_file(rec: dict[str, Any]) -> None:
     print(f"Готово. Фраз в файле: {count}")
 
 
-def ask_schedule(default_desc: str) -> dict[str, Any] | None:
-    """Спрашивает личное расписание получателя. None — использовать глобальное."""
-    print(f"\nЛичное расписание получателя (глобальное сейчас: {default_desc}):")
-    print("1 — Как глобальное")
-    print("2 — Раз в день в ЧЧ:ММ")
-    print("3 — Каждые N минут")
-    print("4 — Cron-выражение")
-    choice = input("Выбор: ").strip()
-    if choice == "2":
-        raw = prompt("Время ЧЧ:ММ", "09:00")
-        try:
-            time_str = datetime.strptime(raw, "%H:%M").strftime("%H:%M")
-        except ValueError:
-            print("Неверный формат — оставил(а) глобальное расписание.")
-            return None
-        return {"type": "daily", "time": time_str, "every_minutes": 60, "cron": ""}
-    if choice == "3":
-        raw = prompt("Интервал в минутах", "60")
-        if not raw.isdigit() or int(raw) < 1:
-            print("Нужно целое число минут — оставил(а) глобальное расписание.")
-            return None
-        return {"type": "interval", "time": "09:00", "every_minutes": int(raw), "cron": ""}
-    if choice == "4":
-        raw = prompt("Cron-выражение", "*/5 * * * *")
+def prompt_cron(default: str = "0 9 * * *") -> str | None:
+    """Спрашивает cron-выражение с проверкой. None — пользователь отказался."""
+    while True:
+        raw = prompt("Cron-расписание (0 9 * * * = каждый день в 09:00)", default)
         try:
             from croniter import croniter
 
             croniter(raw, datetime.now())
+            return raw
         except ImportError:
-            print("Не установлена библиотека croniter — запустите 1_install.bat.")
-            return None
+            print("croniter не установлен — сохраняю как есть (запустите 1_install.bat).")
+            return raw
         except Exception as exc:  # noqa: BLE001
-            print(f"Неверное cron-выражение: {exc}")
-            return None
-        return {"type": "cron", "time": "09:00", "every_minutes": 1, "cron": raw}
-    return None
+            print(f"Неверное выражение: {exc}")
+            print("Примеры: 0 9 * * * | */5 * * * * | 0 * * * * | 30 9,18 * * *")
+            if not confirm("Попробовать ещё раз?"):
+                return None
 
 
 def add_recipient() -> None:
@@ -718,16 +650,18 @@ def add_recipient() -> None:
         return
     default_file = f"phrases_{slugify(name)}.txt"
     phrases_file = prompt("Файл фраз для этого получателя", default_file)
+    cron_expr = prompt_cron(str(cfg.get("default_cron") or "0 9 * * *"))
+    if cron_expr is None:
+        print("Добавление отменено — без cron-расписания получателя создать нельзя.")
+        return
 
     rec: dict[str, Any] = {
         "name": name,
         "phone": phone,
         "chat_id": int(chat_id) if chat_id.isdigit() else None,
         "phrases_file": phrases_file,
+        "cron": cron_expr,
     }
-    schedule = ask_schedule(schedule_description(cfg))
-    if schedule is not None:
-        rec["schedule"] = schedule
 
     recipients.append(rec)
     save_recipients(recipients)
@@ -752,7 +686,7 @@ def edit_recipient() -> None:
     rec = select_recipient(recipients, cfg)
     if rec is None:
         return
-    print("Что изменить: 1-имя, 2-телефон, 3-chat_id, 4-файл фраз, 5-расписание")
+    print("Что изменить: 1-имя, 2-телефон, 3-chat_id, 4-файл фраз, 5-cron-расписание")
     what = input("Выбор: ").strip()
     if what == "1":
         new_name = prompt("Новое имя", rec.get("name", ""))
@@ -766,12 +700,9 @@ def edit_recipient() -> None:
     elif what == "4":
         rec["phrases_file"] = prompt("Имя файла фраз", rec.get("phrases_file", ""))
     elif what == "5":
-        schedule = ask_schedule(schedule_label(rec, cfg))
-        if schedule is None:
-            rec.pop("schedule", None)
-            print("Теперь используется глобальное расписание.")
-        else:
-            rec["schedule"] = schedule
+        new_cron = prompt_cron(effective_cron(rec, cfg))
+        if new_cron:
+            rec["cron"] = new_cron
     else:
         print("Не понял выбор.")
         return
@@ -794,83 +725,16 @@ def delete_recipient() -> None:
         print("Удалено.")
 
 
-def change_schedule() -> None:
-    cfg = load_config()
-    print(f"\nТекущее расписание: {schedule_description(cfg)}")
-    print("1 — Раз в день в определённое время")
-    print("2 — Каждые N минут")
-    print("3 — Cron-выражение (для продвинутых)")
-    print("0 — Назад")
-    choice = input("Выбор: ").strip()
-    if choice == "0":
-        return
-    if choice == "1":
-        raw = prompt(
-            "Время отправки ЧЧ:ММ",
-            str((cfg.get("schedule") or {}).get("time", "09:00")),
-        )
-        try:
-            time_str = datetime.strptime(raw, "%H:%M").strftime("%H:%M")
-        except ValueError:
-            print("Неверный формат. Пример: 09:30")
-            return
-        cfg.setdefault("schedule", {})["type"] = "daily"
-        cfg["schedule"]["time"] = time_str
-        cfg["dedup"] = "daily"
-        print(f"Расписание: ежедневно в {time_str}. Защита от повторов: раз в день.")
-    elif choice == "2":
-        raw = prompt(
-            "Интервал в минутах (например 60)",
-            str((cfg.get("schedule") or {}).get("every_minutes", 60)),
-        )
-        if not raw.isdigit() or int(raw) < 1:
-            print("Нужно целое число минут, например 60.")
-            return
-        cfg.setdefault("schedule", {})["type"] = "interval"
-        cfg["schedule"]["every_minutes"] = int(raw)
-        cfg["dedup"] = "none"
-        print(f"Расписание: каждые {raw} мин. Защита от повторов отключена "
-              "(частота задаётся расписанием).")
-    elif choice == "3":
-        raw = prompt(
-            "Cron-выражение (например */5 * * * *)",
-            str((cfg.get("schedule") or {}).get("cron", "")),
-        )
-        try:
-            from croniter import croniter
-
-            croniter(raw, datetime.now())
-        except ImportError:
-            print("Не установлена библиотека croniter — запустите 1_install.bat.")
-            return
-        except Exception as exc:  # noqa: BLE001
-            print(f"Неверное cron-выражение: {exc}")
-            print("Примеры: */5 * * * * — каждые 5 минут; 0 * * * * — каждый час.")
-            return
-        cfg.setdefault("schedule", {})["type"] = "cron"
-        cfg["schedule"]["cron"] = raw
-        cfg["dedup"] = "none"
-        print(f"Расписание: cron «{raw}». Защита от повторов отключена.")
-    else:
-        print("Не понял выбор.")
-        return
-    save_config(cfg)
-    print(f"Сохранено. Текущее расписание: {schedule_description(cfg)}")
-    if confirm("Переустановить задачу планировщика прямо сейчас?"):
-        if run_install_task():
-            print("Задача обновлена.")
-        else:
-            print("Не удалось — запустите 4_install_task.bat.")
-
-
 def config_menu() -> int:
-    migrate_legacy_config(load_config())
+    cfg = load_config()
+    migrate_legacy_config(cfg)
+    migrate_to_cron(cfg)
     print(f"--- Конфигуратор ежедневного отправителя MAX ({VERSION}) ---\n")
     while True:
         cfg = load_config()
         recipients = load_recipients()
         print("=" * 46)
-        print(f"Расписание: {schedule_description(cfg)} | Получателей: {len(recipients)}")
+        print(f"Получателей: {len(recipients)} | Будильник: каждую минуту, cron фильтрует")
         print("=" * 46)
         print("1 — Показать получателей")
         print("2 — Добавить получателя")
@@ -878,9 +742,8 @@ def config_menu() -> int:
         print("4 — Удалить получателя")
         print("5 — Редактировать фразы получателя (Блокнот)")
         print("6 — Тестовая отправка получателю")
-        print("7 — Глобальное расписание (для получателей без своего)")
-        print("8 — Установить / обновить ежедневную задачу")
-        print("9 — Удалить ежедневную задачу")
+        print("7 — Установить / обновить задачу (будильник каждую минуту)")
+        print("8 — Удалить задачу")
         print("0 — Выход")
         try:
             choice = input("Выбор: ").strip()
@@ -904,13 +767,11 @@ def config_menu() -> int:
         elif choice == "6":
             asyncio.run(cmd_test(""))
         elif choice == "7":
-            change_schedule()
-        elif choice == "8":
             if run_install_task():
                 print("Задача установлена/обновлена.")
             else:
                 print("Не удалось выполнить — см. сообщение выше.")
-        elif choice == "9":
+        elif choice == "8":
             run_uninstall_task()
         elif choice == "0":
             break

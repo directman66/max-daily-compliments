@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Тесты движка расписаний (без сети)."""
+"""Тесты cron-движка расписаний (без сети)."""
 
 import sys
 
@@ -12,9 +12,8 @@ spec = importlib.util.spec_from_file_location("sender", "sender.py")
 sender = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sender)
 
-CFG = {"schedule": {"type": "daily", "time": "09:00", "every_minutes": 60, "cron": ""}}
 now = datetime(2026, 12, 17, 10, 5)
-
+CFG = {"default_cron": "0 9 * * *"}
 FAILURES = []
 
 
@@ -25,65 +24,71 @@ def check(name: str, actual: bool, expected: bool) -> None:
     print(f"  [{status}] {name}: {actual} (ожидалось {expected})")
 
 
-print("1) Daily 09:00:")
-rec = {"name": "Тест"}  # без личного расписания -> глобальное
-rs = {}
-print("  --- до 09:00:")
-due, why = sender.due_for_recipient(rec, dict(rs), CFG, now.replace(hour=8, minute=59))
-check("не отправляем до времени", due, False)
-print("  --- в 09:01 (первый запуск):")
-due, why = sender.due_for_recipient(rec, dict(rs), CFG, now.replace(hour=9, minute=1))
-check("отправляем после времени", due, True)
-rs_sent = {"last_sent_date": "2026-12-17"}
-print("  --- в 10:05 (уже отправлено сегодня):")
-due, _ = sender.due_for_recipient(rec, dict(rs_sent), CFG, now)
-check("дубль заблокирован", due, False)
-print("  --- на следующий день 09:01 (после отправки вчера):")
-rs_yesterday = {"last_sent_date": "2026-12-16"}
-due, _ = sender.due_for_recipient(rec, dict(rs_yesterday), CFG, now.replace(hour=9, minute=1))
+print("1) Cron по умолчанию 0 9 * * * (получатель без своего cron):")
+rec = {"name": "Тест"}  # cron возьмётся из default_cron
+print("  --- сейчас 08:59:")
+due, _ = sender.due_for_recipient(rec, {}, CFG, now.replace(hour=8, minute=59))
+check("до 09:00 не отправляем", due, False)
+print("  --- сейчас 09:01 (первый запуск):")
+due, _ = sender.due_for_recipient(rec, {}, CFG, now.replace(hour=9, minute=1))
+check("в 09:01 догоняем 09:00", due, True)
+print("  --- сейчас 09:02 (первый запуск, слот 09:00 уже за окном):")
+due, _ = sender.due_for_recipient(rec, {}, CFG, now.replace(hour=9, minute=2))
+check("ждём завтрашнего слота", due, False)
+print("  --- уже отправлено сегодня (проверка была 10:00):")
+rs = {"last_checked": "2026-12-17T10:00:00", "last_sent_date": "2026-12-17"}
+due, _ = sender.due_for_recipient(rec, rs, CFG, now)
+check("повтора в тот же день нет", due, False)
+print("  --- вчера отправляли в 09:05, сегодня 09:01:")
+rs_y = {"last_checked": "2026-12-16T09:05:00"}
+due, _ = sender.due_for_recipient(rec, rs_y, CFG, now.replace(hour=9, minute=1))
 check("новый день - отправляем", due, True)
-print("  --- ПК был выключен в 09:00, включили в 11:30 (догоняем):")
-due, _ = sender.due_for_recipient(rec, dict(rs_yesterday), CFG, now.replace(hour=11, minute=30))
+print("  --- ПК был выключен в 09:00, включили в 11:30:")
+rs_y2 = {"last_checked": "2026-12-16T09:05:00"}
+due, _ = sender.due_for_recipient(rec, rs_y2, CFG, now.replace(hour=11, minute=30))
 check("догоняющая отправка", due, True)
+print("  --- и сразу после неё (11:31):")
+rs_c = {"last_checked": "2026-12-17T11:30:00"}
+due, _ = sender.due_for_recipient(rec, rs_c, CFG, now.replace(hour=11, minute=31))
+check("следующая только завтра", due, False)
 
-print("\n2) Каждые 5 минут (личное расписание):")
-rec5 = {"name": "Тест", "schedule": {"type": "interval", "every_minutes": 5, "time": "09:00", "cron": ""}}
-rs10 = {"last_sent_at": "2026-12-17T10:00:00"}
-print("  --- прошло 4 минуты:")
-due, _ = sender.due_for_recipient(rec5, dict(rs10), CFG, now.replace(hour=10, minute=4))
-check("рано - не отправляем", due, False)
-print("  --- прошло 5 минут:")
-due, _ = sender.due_for_recipient(rec5, dict(rs10), CFG, now)
-check("пора - отправляем", due, True)
-print("  --- прошло 3 часа (ПК был выключен):")
-due, _ = sender.due_for_recipient(rec5, dict(rs10), CFG, now.replace(hour=13, minute=0))
-check("догоняем одной отправкой", due, True)
-print("  --- первая отправка вообще:")
-due, _ = sender.due_for_recipient(rec5, {}, CFG, now)
-check("сразу отправляем", due, True)
-
-print("\n3) Cron */5 (личное расписание):")
-rec_cron = {"name": "Тест", "schedule": {"type": "cron", "cron": "*/5 * * * *", "time": "09:00", "every_minutes": 1}}
-rs_checked = {"last_checked": "2026-12-17T10:04:00"}
-print("  --- последняя проверка 10:04, сейчас 10:05:")
-due, _ = sender.due_for_recipient(rec_cron, dict(rs_checked), CFG, now)
-check("минута 10:05 попадает в */5", due, True)
-rs_checked2 = {"last_checked": "2026-12-17T10:05:00"}
-print("  --- последняя проверка 10:05, сейчас 10:06:")
-due, _ = sender.due_for_recipient(rec_cron, dict(rs_checked2), CFG, now.replace(hour=10, minute=6))
+print("\n2) Личный cron */5 * * * *:")
+rec5 = {"name": "Тест", "cron": "*/5 * * * *"}
+rs_104 = {"last_checked": "2026-12-17T10:04:00"}
+print("  --- проверка была 10:04, сейчас 10:05:")
+due, _ = sender.due_for_recipient(rec5, dict(rs_104), CFG, now)
+check("минута 10:05 попадает", due, True)
+rs_105 = {"last_checked": "2026-12-17T10:05:00"}
+print("  --- проверка была 10:05, сейчас 10:06:")
+due, _ = sender.due_for_recipient(rec5, dict(rs_105), CFG, now.replace(hour=10, minute=6))
 check("минута 10:06 не попадает", due, False)
-print("  --- ПК выключался: последняя проверка 10:05, сейчас 10:27 (пропущено 4 срабатывания):")
 rs_gap = {"last_checked": "2026-12-17T10:05:00"}
-due, _ = sender.due_for_recipient(rec_cron, dict(rs_gap), CFG, now.replace(hour=10, minute=27))
-check("одна отправка за пропуск (без залпа)", due, True)
-rs_gap2 = {"last_checked": "2026-12-17T10:28:00"}
-print("  --- сразу после той отправки (10:28):")
-due, _ = sender.due_for_recipient(rec_cron, dict(rs_gap2), CFG, now.replace(hour=10, minute=28))
-check("следующая только в 10:30", due, False)
+print("  --- пауза до 10:27 (пропущено 4 срабатывания):")
+due, _ = sender.due_for_recipient(rec5, dict(rs_gap), CFG, now.replace(hour=10, minute=27))
+check("одна отправка за пропуск", due, True)
+rs_28 = {"last_checked": "2026-12-17T10:28:00"}
+print("  --- проверка была 10:28, сейчас 10:28:")
+due, _ = sender.due_for_recipient(rec5, dict(rs_28), CFG, now.replace(hour=10, minute=28))
+check("следующая в 10:30", due, False)
 
-print("\n4) Личное расписание перекрывает глобальное:")
-due, _ = sender.due_for_recipient(rec5, dict(rs10), CFG, now.replace(hour=10, minute=4))
-check("личный интервал важнее глобального daily", due, False)
+print("\n3) Миграция старых расписаний v1.x в cron:")
+cases = [
+    ({"type": "daily", "time": "09:00"}, "0 9 * * *"),
+    ({"type": "daily", "time": "21:30"}, "30 21 * * *"),
+    ({"type": "interval", "every_minutes": 5}, "*/5 * * * *"),
+    ({"type": "interval", "every_minutes": 60}, "0 * * * *"),
+    ({"type": "interval", "every_minutes": 7}, "0 9 * * *"),
+    ({}, "0 9 * * *"),
+]
+for legacy, expected in cases:
+    actual = sender.cron_from_legacy(legacy)
+    check(f"{legacy} -> {expected}", actual == expected, True)
+
+print("\n4) Некорректный cron:")
+rec_bad = {"name": "Тест", "cron": "не cron"}
+due, why = sender.due_for_recipient(rec_bad, {}, CFG, now)
+check("не отправляем", due, False)
+print(f"  причина: {why}")
 
 print()
 if FAILURES:
