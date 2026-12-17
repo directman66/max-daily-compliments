@@ -1,0 +1,6 @@
+{
+  "phone": "+79991234567",
+  "send_time": "09:00",
+  "connect_timeout": 90,
+  "send_timeout": 60
+}
