@@ -1,0 +1,749 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MAX — ежедневные комплименты</title>
+<style>
+  :root {
+    --bg: #10141c; --card: #1a2130; --card2: #212a3d; --line: #2e3a52;
+    --text: #e8edf6; --dim: #93a1bb; --accent: #6c8cff; --ok: #4cc38a; --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 24px 16px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--dim); font-size: 13px; margin-bottom: 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+          padding: 16px 18px; margin-bottom: 16px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .rec { background: var(--card2); border: 1px solid var(--line); border-radius: 10px;
+         padding: 14px; margin-bottom: 12px; }
+  .rec-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .rec-name { font-size: 17px; font-weight: 600; }
+  .badge { background: #2a3550; border-radius: 20px; padding: 2px 10px; font-size: 12px; color: var(--dim); }
+  .badge.cron { color: var(--accent); }
+  .next { color: var(--dim); font-size: 12px; margin-top: 6px; }
+  .cats { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .cat { background: #26304a; border-radius: 14px; padding: 2px 10px; font-size: 12px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+  .field { display: flex; flex-direction: column; gap: 4px; min-width: 130px; flex: 1; }
+  .field label { font-size: 12px; color: var(--dim); }
+  input, select, textarea { background: #131a28; color: var(--text); border: 1px solid var(--line);
+         border-radius: 8px; padding: 8px 10px; font: inherit; }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+  textarea { width: 100%; min-height: 300px; font-family: Consolas, monospace; font-size: 13px; resize: vertical; }
+  button { background: var(--accent); color: #fff; border: none; border-radius: 8px;
+           padding: 8px 14px; font: inherit; cursor: pointer; }
+  button.ghost { background: transparent; border: 1px solid var(--line); color: var(--text); }
+  button.danger { background: transparent; border: 1px solid var(--err); color: var(--err); }
+  button:disabled { opacity: .5; cursor: default; }
+  .cats-edit { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  .cats-edit label { display: flex; align-items: center; gap: 5px; background: #26304a;
+                     border-radius: 14px; padding: 4px 10px; font-size: 13px; cursor: pointer; }
+  .status { margin-top: 10px; padding: 8px 12px; border-radius: 8px; display: none; }
+  .status.ok { display: block; background: #14342a; color: var(--ok); }
+  .status.err { display: block; background: #3a2020; color: var(--err); }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--dim);
+             border-top-color: var(--accent); border-radius: 50%; animation: spin 1s linear infinite;
+             vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  pre.log { background: #0c1017; border: 1px solid var(--line); border-radius: 8px;
+            padding: 12px; font-size: 12px; max-height: 320px; overflow: auto; white-space: pre-wrap; }
+  .muted { color: var(--dim); font-size: 12px; }
+  .flex { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  details summary { cursor: pointer; color: var(--accent); margin-bottom: 8px; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+           gap: 16px; align-items: start; margin-bottom: 16px; }
+  .grid2 .card { margin-bottom: 0; }
+  .card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .card-head h2 { margin: 0; flex: 1; }
+  .collapse-btn { background: transparent; border: 1px solid var(--line); color: var(--dim);
+                  border-radius: 6px; padding: 2px 9px; font-size: 12px; line-height: 1.4;
+                  white-space: nowrap; }
+  .collapse-btn:hover { color: var(--text); border-color: var(--accent); }
+  .card.collapsed { padding: 10px 18px; }
+  .card.collapsed .card-head { margin-bottom: 0; }
+  .card.collapsed .card-body { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>☀️ Ежедневные комплименты в MAX</h1>
+  <div class="sub" id="headinfo">загрузка…</div>
+
+  <div class="card">
+    <div class="flex">
+      <button id="btn-send">🚀 Отправить сейчас (всем по расписанию)</button>
+      <span id="jobstatus" class="muted"></span>
+      <span style="flex:1"></span>
+      <button class="ghost" id="btn-collapse-all" onclick="toggleAllCards()">🗕 Свернуть настройки</button>
+    </div>
+    <div id="jobresult" class="status"></div>
+  </div>
+
+  <div class="grid2">
+  <div class="card" data-card="max">
+    <h2>Аккаунт MAX <span class="muted">(вход по SMS, как в 2_setup.bat)</span></h2>
+    <div class="flex" id="max-badges"></div>
+    <div class="flex" style="margin-top:8px">
+      <button class="ghost" onclick="maxChats()" title="Загружает список чатов MAX с именами собеседников для выбора chat_id">📂 Загрузить чаты</button>
+      <span class="muted" id="max-chatsline">Чаты не загружены — нажмите «Загрузить чаты», чтобы выбирать получателей по имени.</span>
+    </div>
+    <div class="flex" style="margin-top:8px" id="max-start-row">
+      <input id="max-phone" placeholder="+79991234567" style="max-width:230px">
+      <button onclick="maxLogin()">Настроить / войти заново</button>
+      <span class="muted">Пришлём SMS-код и спросим его здесь же; при включённой 2FA — пароль.</span>
+    </div>
+    <div id="max-wait" style="display:none; margin-top:8px">
+      <div id="max-prompt" class="muted">Подключаюсь…</div>
+      <div class="flex" style="margin-top:6px">
+        <input id="max-input" placeholder="код из SMS / пароль" style="max-width:230px">
+        <button onclick="maxSubmit()">Отправить</button>
+        <button class="ghost" onclick="maxCancel()">Отменить</button>
+      </div>
+    </div>
+    <div class="status" id="maxstatus"></div>
+  </div>
+
+  <div class="card" data-card="express">
+    <h2>Аккаунт eXpress <span class="muted">(корпоративный канал, привязка устройства по QR)</span></h2>
+    <div class="flex" id="x-badges"></div>
+    <div id="x-setup" style="margin-top:10px">
+      <div class="muted">Адреса серверов eXpress — их можно менять в любой момент (уточните у администратора, как в веб-клиенте).</div>
+      <div class="row" style="margin-top:6px">
+        <div class="field"><label>RTS URL</label><input id="x-rts" placeholder="https://rts.example.com" oninput="expressCfgDirty=true"></div>
+        <div class="field"><label>CTS URL</label><input id="x-cts" placeholder="https://cts.example.com" oninput="expressCfgDirty=true"></div>
+        <div class="field"><label>Web origin</label><input id="x-web" placeholder="https://express.example.com" oninput="expressCfgDirty=true"></div>
+        <div class="field"><label>CA-сертификат (если свой ЦС)</label><input id="x-ca" placeholder="C:/path/ca.pem" oninput="expressCfgDirty=true"></div>
+        <div class="field"><label>User-Agent (если сервер требует)</label><input id="x-ua" placeholder="" oninput="expressCfgDirty=true"></div>
+      </div>
+      <div class="flex" style="margin-top:8px"><button class="ghost" onclick="expressSaveCfg()">💾 Сохранить адреса</button></div>
+    </div>
+    <div class="flex" style="margin-top:10px">
+      <button onclick="expressLogin()" title="Создаёт новую сессию eXpress по QR; при ошибке прежняя сессия остаётся">🔗 Создать новую сессию (QR)</button>
+      <button onclick="expressImport()" title="Если на этом ПК установлен ONYX desktop и вы в нём вошли">⤵ Импортировать из ONYX (Windows)</button>
+      <button onclick="expressStatus()">Проверить статус</button>
+      <button onclick="expressChats()">📂 Загрузить чаты</button>
+    </div>
+    <div id="x-qrzone" style="margin-top:10px"></div>
+    <div class="status" id="x-status"></div>
+    <div class="muted" id="x-sessionline" style="margin-top:6px"></div>
+    <div class="muted" id="x-chatsline" style="margin-top:6px"></div>
+  </div>
+  </div>
+
+  <div class="card" data-card="recipients">
+    <h2>Получатели</h2>
+    <div id="recipients"></div>
+    <details>
+      <summary>+ Добавить получателя</summary>
+      <div class="row" style="margin-top:12px">
+        <div class="field"><label>Имя</label><input id="add-name" placeholder="Аня"></div>
+        <div class="field"><label>Канал</label>
+          <select id="add-ch" onchange="toggleChAdd()">
+            <option value="max">MAX</option>
+            <option value="express">eXpress</option>
+          </select></div>
+        <div class="field" id="add-phone-f"><label>Телефон MAX (+7…)</label><input id="add-phone" placeholder="+79991234567"></div>
+        <div class="field" id="add-chat-f"><label>chat_id MAX</label><input id="add-chat" placeholder=""></div>
+        <div class="field" id="add-maxpick-f"><label>Выбрать чат MAX</label><select id="add-maxpick"></select></div>
+        <div class="field" id="add-xchat-f" style="display:none"><label>CHAT_ID eXpress</label><input id="add-xchat" placeholder="UUID из express-cli chats"></div>
+        <div class="field" id="add-xpick-f" style="display:none"><label>Выбрать чат</label><select id="add-xpick"></select></div>
+        <div class="field"><label>Cron</label><input id="add-cron" placeholder="0 9 * * *"></div>
+      </div>
+      <div class="cats-edit" id="add-cats"></div>
+      <div class="flex" style="margin-top:12px">
+        <button onclick="addRec()">Добавить</button>
+        <span class="muted">Категории фраз: отметьте те, что получатель должен получать (файлы фраз общие и не переписываются).</span>
+      </div>
+      <div id="addstatus" class="status"></div>
+    </details>
+  </div>
+
+  <div class="card" data-card="task">
+    <h2>Задача планировщика <span class="muted">(будит каждую минуту; расписания фильтрует sender.py)</span></h2>
+    <div class="flex">
+      <span id="taskbadge" class="badge">…</span>
+      <button onclick="taskAction('install')">⚙️ Установить / обновить</button>
+      <button class="danger" onclick="taskAction('uninstall')">Удалить задачу</button>
+    </div>
+    <div class="muted" style="margin-top:8px" id="tasknext"></div>
+    <div id="taskstatus" class="status"></div>
+  </div>
+
+  <div class="card" data-card="phrases">
+    <h2>Категории фраз <span class="muted">(отдельный файл на категорию в папке phrases/)</span></h2>
+    <div class="flex">
+      <select id="phr-file" onchange="loadPhrases()"></select>
+      <button class="ghost" onclick="loadPhrases()">Перечитать</button>
+      <button onclick="savePhrases()">Сохранить</button>
+      <button class="ghost" onclick="newCategory()">➕ Новая категория</button>
+    </div>
+    <div class="muted" style="margin:8px 0">Имя файла без «.txt» — название категории. Одна строка — одна фраза; пустые строки и строки с # игнорируются. Файлы общие для всех получателей: включение/отключение категорий у получателя файлы не меняет.</div>
+    <textarea id="phr-text" spellcheck="false"></textarea>
+    <div id="phrstatus" class="status"></div>
+  </div>
+
+  <div class="card" data-card="log">
+    <h2>Журнал (sender.log, последние строки)</h2>
+    <button class="ghost" onclick="loadLog()">Обновить</button>
+    <pre class="log" id="logbox" style="margin-top:10px">—</pre>
+  </div>
+</div>
+
+<script>
+const token = new URLSearchParams(location.search).get("token") || "";
+const api = (path, opts={}) => fetch(path + (path.includes("?") ? "&" : "?") + "token=" + token, opts);
+const jfetch = (path, opts={}) => api(path, opts).then(r => r.json());
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+let STATE = null;
+
+async function loadState() {
+  STATE = await jfetch("/api/state");
+  if (STATE.error) { document.getElementById("headinfo").textContent = STATE.error; return; }
+  const d = STATE;
+  document.getElementById("headinfo").textContent =
+    `версия ${d.version} · аккаунт ${d.phone || "не настроен"} · cron по умолчанию «${d.default_cron}»` +
+    (d.default_cron_next.length ? ` (далее: ${d.default_cron_next.join(", ")})` : "");
+  renderRecipients();
+  renderFileSelect();
+  renderTask();
+  renderExpress();
+  renderMax();
+  document.getElementById("add-cats").innerHTML = catCheckboxes({categories: d.categories.map(c => c.name)});
+}
+
+function catChips(cats, all) {
+  const total = all.reduce((s, c) => s + c.count, 0);
+  if (!all.length) return `<span class="cat">нет категорий в phrases/</span>`;
+  if (cats.length === all.length) return `<span class="cat">все категории (${total} шт.)</span>`;
+  const map = Object.fromEntries(all.map(c => [c.name, c.count]));
+  if (!cats.length) return `<span class="cat">все категории отключены</span>`;
+  return cats.map(c => `<span class="cat">${esc(c)} (${map[c] ?? "?"})</span>`).join("");
+}
+
+function renderRecipients() {
+  const box = document.getElementById("recipients");
+  if (!STATE.recipients.length) { box.innerHTML = `<div class="muted">Получателей нет — добавьте первого ниже.</div>`; return; }
+  box.innerHTML = STATE.recipients.map((r, i) => `
+    <div class="rec" id="rec-${i}">
+      <div class="rec-head">
+        <span class="rec-name">${esc(r.name)}</span>
+        <span class="badge" style="color:${r.channel === "express" ? "#ffb86c" : "var(--accent)"}">${r.channel === "express" ? "eXpress" : "MAX"}</span>
+        <span class="badge">${r.channel === "express" ? "chat: " + esc(r.express_chat || "?") : esc(r.phone_masked || "chat_id: " + (r.chat_id ?? "—"))}</span>
+        <span class="badge cron">⏰ ${esc(r.cron || "не задан")}</span>
+        <span style="flex:1"></span>
+        <button class="ghost" onclick="editRec(${i})">✏️ Править</button>
+        <button class="ghost" onclick="runTest(${i})">🧪 Тест</button>
+        <button class="danger" onclick="delRec(${i})">✖</button>
+      </div>
+      ${r.cron_next.length ? `<div class="next">Ближайшие отправки: ${r.cron_next.join(" · ")}</div>` : ""}
+      <div class="cats">${catChips(r.categories, STATE.categories)}</div>
+      <div class="editarea" id="edit-${i}"></div>
+    </div>`).join("");
+}
+
+function catCheckboxes(r) {
+  const chosen = new Set(r.categories || []);
+  return STATE.categories.map(c => `
+    <label><input type="checkbox" data-cat="${esc(c.name)}" ${chosen.has(c.name) ? "checked" : ""}>
+    ${esc(c.name)} (${c.count})</label>`).join("");
+}
+
+function editRec(i) {
+  const r = STATE.recipients[i];
+  const area = document.getElementById(`edit-${i}`);
+  if (area.innerHTML) { area.innerHTML = ""; return; }
+  area.innerHTML = `
+    <div class="row">
+      <div class="field"><label>Имя</label><input id="e${i}-name" value="${esc(r.name)}"></div>
+      <div class="field"><label>Канал</label>
+        <select id="e${i}-ch" onchange="toggleCh('${i}')">
+          <option value="max" ${r.channel !== "express" ? "selected" : ""}>MAX</option>
+          <option value="express" ${r.channel === "express" ? "selected" : ""}>eXpress</option>
+        </select></div>
+      <div class="field"><label>Телефон MAX</label><input id="e${i}-phone" value="${esc(r.phone)}"></div>
+      <div class="field"><label>chat_id MAX</label><input id="e${i}-chat" value="${esc(r.chat_id ?? "")}"></div>
+      <div class="field" id="e${i}-maxpick-f" style="display:none"><label>Выбрать чат MAX</label><select id="e${i}-maxpick"></select></div>
+      <div class="field"><label>CHAT_ID eXpress</label><input id="e${i}-xchat" value="${esc(r.express_chat)}"></div>
+      <div class="field" id="e${i}-xpick-f" style="display:none"><label>Выбрать чат</label><select id="e${i}-xpick"></select></div>
+      <div class="field"><label>Cron</label><input id="e${i}-cron" value="${esc(r.cron)}"></div>
+    </div>
+    <div class="cats-edit" id="e${i}-cats">${catCheckboxes(r)}</div>
+    <div class="flex" style="margin-top:10px">
+      <button onclick="saveRec(${i})">Сохранить</button>
+      <span class="muted" id="e${i}-hint"></span>
+    </div>
+    <div class="status" id="e${i}-status"></div>`;
+  toggleCh('${i}');
+}
+
+function toggleCh(i) {
+  const ch = document.getElementById(`e${i}-ch`).value;
+  const express = ch === "express";
+  document.getElementById(`e${i}-xchat`).parentElement.style.display = express ? "" : "none";
+  document.getElementById(`e${i}-xpick-f`).style.display = express ? "" : "none";
+  document.getElementById(`e${i}-maxpick-f`).style.display = express ? "none" : "";
+  document.getElementById(`e${i}-phone`).parentElement.style.display = express ? "none" : "";
+  document.getElementById(`e${i}-chat`).parentElement.style.display = express ? "none" : "";
+  document.getElementById(`e${i}-hint`).textContent = express
+    ? "Поля MAX скрываются — при канале eXpress они не используются."
+    : "Для MAX используется телефон или chat_id (можно выбрать чат по имени в списке).";
+  if (express) { fillChatPick(`e${i}-xpick`, `e${i}-xchat`); }
+  else { fillMaxPick(`e${i}-maxpick`, `e${i}-chat`); }
+}
+
+function fillChatPick(selId, inputId) {
+  const sel = document.getElementById(selId);
+  if (!sel) return;
+  const chats = (STATE.express && STATE.express.chats) || [];
+  sel.innerHTML = '<option value="">— выбрать из чатов —</option>' +
+    chats.map(c => `<option value="${esc(c.id)}">${esc(c.name || c.id)}</option>`).join("");
+  sel.onchange = () => {
+    if (sel.value) { document.getElementById(inputId).value = sel.value; }
+  };
+}
+
+function fillMaxPick(selId, inputId) {
+  const sel = document.getElementById(selId);
+  if (!sel) return;
+  const chats = STATE.max_chats || [];
+  sel.innerHTML = '<option value="">— выбрать из чатов MAX —</option>' +
+    chats.map(c => `<option value="${esc(c.id)}">${esc(c.name || c.id)}</option>`).join("");
+  sel.onchange = () => {
+    if (sel.value) { document.getElementById(inputId).value = sel.value; }
+  };
+}
+
+function collectCats(prefix, i) {
+  const boxes = document.querySelectorAll(`#${prefix}${i}-cats input[type=checkbox]`);
+  return [...boxes].filter(b => b.checked).map(b => b.dataset.cat);
+}
+
+async function saveRec(i) {
+  const r = STATE.recipients[i];
+  const payload = {
+    action: "update",
+    old_name: r.name,
+    recipient: {
+      name: document.getElementById(`e${i}-name`).value,
+      channel: document.getElementById(`e${i}-ch`).value,
+      phone: document.getElementById(`e${i}-phone`).value.trim() || r.phone,
+      chat_id: document.getElementById(`e${i}-chat`).value,
+      express_chat: document.getElementById(`e${i}-xchat`).value.trim() || r.express_chat,
+      cron: document.getElementById(`e${i}-cron`).value,
+      categories: collectCats("e", i),
+    },
+  };
+  const res = await jfetch("/api/recipients", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload)});
+  showStatus(`e${i}-status`, res);
+  if (res.ok) loadState();
+}
+
+async function addRec() {
+  const payload = {
+    action: "add",
+    recipient: {
+      name: document.getElementById("add-name").value,
+      channel: document.getElementById("add-ch").value,
+      phone: document.getElementById("add-phone").value,
+      chat_id: document.getElementById("add-chat").value,
+      express_chat: document.getElementById("add-xchat").value,
+      cron: document.getElementById("add-cron").value || STATE.default_cron,
+      categories: collectCatsAdd(),
+    },
+  };
+  const res = await jfetch("/api/recipients", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload)});
+  showStatus("addstatus", res);
+  if (res.ok) { loadState(); }
+}
+
+function toggleChAdd() {
+  const express = document.getElementById("add-ch").value === "express";
+  document.getElementById("add-phone-f").style.display = express ? "none" : "";
+  document.getElementById("add-chat-f").style.display = express ? "none" : "";
+  document.getElementById("add-maxpick-f").style.display = express ? "none" : "";
+  document.getElementById("add-xchat-f").style.display = express ? "" : "none";
+  document.getElementById("add-xpick-f").style.display = express ? "" : "none";
+  if (express) { fillChatPick("add-xpick", "add-xchat"); }
+  else { fillMaxPick("add-maxpick", "add-chat"); }
+}
+
+function collectCatsAdd() {
+  const boxes = document.querySelectorAll("#add-cats input[type=checkbox]");
+  return [...boxes].filter(b => b.checked).map(b => b.dataset.cat);
+}
+
+async function delRec(i) {
+  const r = STATE.recipients[i];
+  if (!confirm(`Удалить получателя «${r.name}»? (файл фраз останется)`)) return;
+  await jfetch("/api/recipients", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({action:"delete", recipient:{name: r.name}})});
+  loadState();
+}
+
+async function runTest(i) {
+  const r = STATE.recipients[i];
+  await jfetch("/api/job", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({kind:"test", name: r.name})});
+  pollJob(`Тест «${r.name}»`);
+}
+
+document.getElementById("btn-send").onclick = async () => {
+  await jfetch("/api/job", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({kind:"send"})});
+  pollJob("Отправка сейчас");
+};
+
+let pollTimer = null;
+function pollJob(label) {
+  clearInterval(pollTimer);
+  const st = document.getElementById("jobstatus"), rs = document.getElementById("jobresult");
+  rs.className = "status";
+  pollTimer = setInterval(async () => {
+    const j = await jfetch("/api/job");
+    if (j.running) { st.innerHTML = `<span class="spinner"></span>${label} выполняется… (запущено в ${esc(j.started)}, соединение может занять до минуты)`; return; }
+    clearInterval(pollTimer); st.textContent = "";
+    if (j.result !== null) {
+      const ok = j.result === "ok" || j.result === "готово";
+      rs.className = "status " + (ok ? "ok" : "err");
+      rs.textContent = ok ? "✔ Готово" : j.result;
+      loadState(); loadLog();
+    }
+  }, 1500);
+}
+
+function showStatus(id, res) {
+  const el = document.getElementById(id);
+  el.className = "status " + (res.ok ? "ok" : "err");
+  el.textContent = res.ok ? "✔ Сохранено" : res.error;
+}
+
+function renderFileSelect() {
+  const sel = document.getElementById("phr-file");
+  const cur = sel.value;
+  sel.innerHTML = STATE.phrase_files.map(f => `<option>${esc(f)}</option>`).join("");
+  if (cur && STATE.phrase_files.includes(cur)) sel.value = cur;
+}
+
+async function loadPhrases() {
+  const f = document.getElementById("phr-file").value;
+  const res = await jfetch("/api/phrases?file=" + encodeURIComponent(f));
+  if (res.error) { showStatus("phrstatus", res); return; }
+  document.getElementById("phr-text").value = res.content;
+  showStatus("phrstatus", {ok: true});
+}
+
+async function savePhrases() {
+  const f = document.getElementById("phr-file").value;
+  if (!f) { showStatus("phrstatus", {error: "Сначала выберите или создайте категорию."}); return; }
+  const res = await jfetch("/api/phrases", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({action: "save", file: f, content: document.getElementById("phr-text").value})});
+  showStatus("phrstatus", res.ok ? {ok:true} : res);
+  loadState();
+}
+
+async function newCategory() {
+  const name = prompt("Название новой категории (например «Комплименты коллегам»):");
+  if (!name || !name.trim()) return;
+  const res = await jfetch("/api/phrases", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({action: "create", name: name.trim()})});
+  if (res.error) { showStatus("phrstatus", res); return; }
+  await loadState();
+  document.getElementById("phr-file").value = res.file;
+  await loadPhrases();
+}
+
+function renderTask() {
+  const t = STATE.task || {installed: false, next_run: null};
+  const badge = document.getElementById("taskbadge");
+  if (t.installed) {
+    badge.textContent = "✔ установлена";
+    badge.style.color = "var(--ok)";
+  } else {
+    badge.textContent = "✖ не установлена";
+    badge.style.color = "var(--err)";
+  }
+  document.getElementById("tasknext").textContent =
+    t.installed ? (t.next_run ? `Следующий запуск: ${t.next_run}` : "Задача установлена, ближайший запуск не показан.") :
+    "Задача не установлена — отправки по расписанию не работают. Установите её кнопкой выше.";
+}
+
+async function taskAction(action) {
+  const label = action === "install" ? "Установка задачи" : "Удаление задачи";
+  const res = await jfetch("/api/task", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({action})});
+  if (res.error) { showStatus("taskstatus", res); return; }
+  showStatus("taskstatus", {ok: true});
+  pollJobTask(label);
+}
+
+let pollTimerTask = null;
+function pollJobTask(label) {
+  clearInterval(pollTimerTask);
+  const rs = document.getElementById("taskstatus");
+  pollTimerTask = setInterval(async () => {
+    const j = await jfetch("/api/job");
+    if (j.running) { rs.innerHTML = `<span class="spinner"></span>${label}…`; return; }
+    clearInterval(pollTimerTask);
+    const ok = j.result === "ok";
+    rs.className = "status " + (ok ? "ok" : "err");
+    rs.textContent = ok ? "✔ Готово" : (j.result || "Ошибка");
+    loadState();
+  }, 1200);
+}
+
+let maxTimer = null;
+let maxChatsTimer = null;
+function renderMax() {
+  const badge = (ok, text) => `<span class="badge" style="color:${ok ? "var(--ok)" : "var(--err)"}">${ok ? "✔" : "✖"} ${text}</span>`;
+  document.getElementById("max-badges").innerHTML =
+    badge(!!STATE.phone, "телефон: " + (STATE.phone || "не задан")) +
+    badge(STATE.max_session, "сессия (account.db)");
+  const n = (STATE.max_chats || []).length;
+  document.getElementById("max-chatsline").textContent = n
+    ? `Загружено чатов MAX: ${n} — личные диалоги подписаны именами собеседников.`
+    : "Чаты не загружены — нажмите «Загрузить чаты», чтобы выбирать получателей по имени.";
+  fillMaxPick("add-maxpick", "add-chat");
+}
+
+async function maxChats() {
+  const rs = document.getElementById("maxstatus");
+  const res = await jfetch("/api/max_setup", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({action:"chats"})});
+  if (res.error) { showStatus("maxstatus", res); return; }
+  rs.className = "status";
+  clearInterval(maxChatsTimer);
+  maxChatsTimer = setInterval(async () => {
+    const j = await jfetch("/api/job");
+    if (j.running) { rs.innerHTML = `<span class="spinner"></span>Загрузка чатов MAX…`; return; }
+    clearInterval(maxChatsTimer);
+    const ok = j.result === "ok";
+    rs.className = "status " + (ok ? "ok" : "err");
+    rs.textContent = ok ? "✔ Чаты MAX загружены" : (j.result || "Ошибка");
+    loadState();
+  }, 1000);
+}
+
+async function maxLogin() {
+  const phone = document.getElementById("max-phone").value.trim();
+  const res = await jfetch("/api/max_setup", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({action:"start", phone})});
+  if (res.error) { showStatus("maxstatus", res); return; }
+  showStatus("maxstatus", {ok:true});
+  pollJobMax();
+}
+
+function pollJobMax() {
+  clearInterval(maxTimer);
+  document.getElementById("max-start-row").style.display = "none";
+  document.getElementById("max-wait").style.display = "";
+  maxTimer = setInterval(async () => {
+    const j = await jfetch("/api/job");
+    const inp = document.getElementById("max-input");
+    if (j.running) {
+      document.getElementById("max-prompt").innerHTML = j.need
+        ? `<b>${esc(j.prompt || "Введите код из SMS")}</b>`
+        : `<span class="spinner"></span>Подключаюсь к MAX…`;
+      inp.style.display = j.need ? "" : "none";
+      if (j.need) { inp.focus(); }
+      return;
+    }
+    clearInterval(maxTimer);
+    document.getElementById("max-wait").style.display = "none";
+    document.getElementById("max-start-row").style.display = "";
+    inp.style.display = "";
+    const ok = j.result === "ok";
+    document.getElementById("maxstatus").className = "status " + (ok ? "ok" : "err");
+    document.getElementById("maxstatus").textContent = ok ? "✔ Вход выполнен, сессия сохранена" : (j.result || "Ошибка");
+    loadState();
+  }, 1000);
+}
+
+async function maxSubmit() {
+  const value = document.getElementById("max-input").value;
+  const res = await jfetch("/api/max_setup", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({action:"input", value})});
+  if (res.error) { showStatus("maxstatus", res); return; }
+  document.getElementById("max-input").value = "";
+}
+
+async function maxCancel() {
+  await jfetch("/api/max_setup", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({action:"input", cancel:true})});
+}
+
+let qrTimer = null;
+function pollJobExpress(label) {
+  clearInterval(pollTimerTask);
+  const rs = document.getElementById("x-status");
+  const zone = document.getElementById("x-qrzone");
+  rs.className = "status";
+  clearInterval(qrTimer);
+  qrTimer = setInterval(() => {
+    zone.innerHTML = `<img id="x-qrimg" src="/api/express/qr?token=${encodeURIComponent(token)}&t=${Date.now()}" alt="QR" style="max-width:260px;border-radius:8px;background:#fff;padding:8px" onerror="this.style.display='none'">`;
+  }, 1000);
+  pollTimerTask = setInterval(async () => {
+    const j = await jfetch("/api/job");
+    if (j.running) { rs.innerHTML = `<span class="spinner"></span>${label}…`; return; }
+    clearInterval(pollTimerTask);
+    clearInterval(qrTimer);
+    zone.innerHTML = "";
+    const ok = j.result === "ok";
+    rs.className = "status " + (ok ? "ok" : "err");
+    rs.textContent = ok ? "✔ Готово" : (j.result || "Ошибка");
+    loadState();
+  }, 1200);
+}
+
+async function expressLogin() {
+  if (STATE.express && STATE.express.session &&
+      !confirm("Создать новую сессию eXpress по QR?\n\nТекущая сессия будет заменена после подтверждения в мобильном приложении. Если вход не удастся, прежняя сессия останется.")) return;
+  const res = await jfetch("/api/job", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({kind:"express_login"})});
+  if (res.error) { showStatus("x-status", res); return; }
+  document.getElementById("x-status").className = "status";
+  pollJobExpress("Жду подтверждения QR (код действует около минуты — успейте отсканировать)");
+}
+
+async function expressImport() {
+  const res = await jfetch("/api/express", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({action:"import"})});
+  if (res.error) { showStatus("x-status", res); return; }
+  showStatus("x-status", {ok:true});
+  pollJobExpress("Импорт сессии из ONYX");
+}
+
+async function expressStatus() {
+  const rs = document.getElementById("x-status");
+  rs.className = "status"; rs.textContent = "Проверяю…";
+  const res = await jfetch("/api/express", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({action:"status"})});
+  if (res.error) { rs.className = "status err"; rs.textContent = res.error; return; }
+  rs.className = "status ok";
+  rs.textContent = res.output || "(пустой ответ)";
+  loadState();
+}
+
+async function expressChats() {
+  const res = await jfetch("/api/express", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({action:"chats"})});
+  if (res.error) { showStatus("x-status", res); return; }
+  showStatus("x-status", {ok:true});
+  pollJobExpress("Загрузка чатов");
+}
+
+async function expressSaveCfg() {
+  const body = {
+    action: "config",
+    rts: document.getElementById("x-rts").value,
+    cts: document.getElementById("x-cts").value,
+    web_origin: document.getElementById("x-web").value,
+    ca_file: document.getElementById("x-ca").value,
+    user_agent: document.getElementById("x-ua").value,
+  };
+  const res = await jfetch("/api/express", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  showStatus("x-status", res);
+  if (res.ok) { expressCfgDirty = false; loadState(); }
+}
+
+let expressCfgDirty = false;
+function renderExpress() {
+  const x = STATE.express || {};
+  const badge = (ok, text, warn) => `<span class="badge" style="color:${ok ? (warn ? "#ffb86c" : "var(--ok)") : "var(--err)"}">${ok ? (warn ? "⚠" : "✔") : "✖"} ${text}</span>`;
+  const nv = x.node_version || "";
+  const nvUnstable = /alpha|beta|rc/i.test(nv);
+  const nvMajor = parseInt((nv.match(/^v(\d+)/) || [])[1] || "0", 10);
+  const nvText = "Node.js" + (nv ? " " + nv : "") +
+    (nvUnstable ? " (alpha — лучше LTS 24)" : nvMajor && nvMajor < 24 ? " (нужен 24+)" : "");
+  document.getElementById("x-badges").innerHTML =
+    badge(x.node, nvText, nvUnstable || (nvMajor > 0 && nvMajor < 24)) +
+    badge(x.cli, "express-cli") +
+    badge(x.config_exists, "адреса серверов") + badge(x.session, "сессия");
+  // Поля адресов доступны всегда — и до первой настройки, и для правки после
+  // сохранения. Не затираем несохранённые правки при фоновом обновлении state.
+  if (!expressCfgDirty) {
+    document.getElementById("x-rts").value = x.rts || "";
+    document.getElementById("x-cts").value = x.cts || "";
+    document.getElementById("x-web").value = x.web_origin || "";
+    document.getElementById("x-ca").value = x.ca_file || "";
+    document.getElementById("x-ua").value = x.user_agent || "";
+  }
+  const n = (x.chats || []).length;
+  document.getElementById("x-sessionline").textContent = x.session_path
+    ? (x.session ? "✔ " : "Сессия появится по пути: ") + x.session_path +
+      " — папка создаётся приложением с закрытым доступом, вручную ничего настраивать не нужно." +
+      (x.session ? " Новый вход по QR заменит сессию (при ошибке прежняя останется)." : "")
+    : "";
+  document.getElementById("x-chatsline").textContent = n
+    ? `Загружено чатов: ${n} — они появляются в выпадающем списке у eXpress-получателей.`
+    : "Чаты не загружены. Нажмите «Загрузить чаты» после входа — тогда CHAT_ID можно будет выбрать списком.";
+  fillChatPick("add-xpick", "add-xchat");
+}
+
+async function loadLog() {
+  const res = await jfetch("/api/log");
+  document.getElementById("logbox").textContent = res.log || "— журнал пуст —";
+}
+
+// ---------- сворачивание карточек настроек до компактного вида ----------
+function cardStore(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem(key);
+    localStorage.setItem(key, value);
+  } catch (e) { /* localStorage недоступен — просто без запоминания */ }
+  return null;
+}
+
+function setCardCollapsed(card, collapsed) {
+  card.classList.toggle("collapsed", collapsed);
+  const btn = card.querySelector(".collapse-btn");
+  if (btn) {
+    btn.textContent = collapsed ? "▸ Развернуть" : "▾ Свернуть";
+    btn.setAttribute("aria-expanded", String(!collapsed));
+    btn.title = collapsed ? "Развернуть карточку" : "Свернуть до компактного вида";
+  }
+  cardStore("mdc_card_" + card.dataset.card, collapsed ? "1" : "0");
+  updateCollapseAllBtn();
+}
+
+function updateCollapseAllBtn() {
+  const cards = [...document.querySelectorAll(".card[data-card]")];
+  const btn = document.getElementById("btn-collapse-all");
+  if (!btn || !cards.length) return;
+  const anyOpen = cards.some(c => !c.classList.contains("collapsed"));
+  btn.textContent = anyOpen ? "🗕 Свернуть настройки" : "🗖 Развернуть настройки";
+}
+
+function toggleAllCards() {
+  const cards = [...document.querySelectorAll(".card[data-card]")];
+  const anyOpen = cards.some(c => !c.classList.contains("collapsed"));
+  cards.forEach(c => setCardCollapsed(c, anyOpen));
+}
+
+function initCollapsibleCards() {
+  document.querySelectorAll(".card[data-card]").forEach(card => {
+    const h2 = card.querySelector("h2");
+    if (!h2 || card.querySelector(".card-head")) return;
+    const head = document.createElement("div");
+    head.className = "card-head";
+    h2.parentNode.insertBefore(head, h2);
+    head.appendChild(h2);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "collapse-btn";
+    btn.onclick = () => setCardCollapsed(card, !card.classList.contains("collapsed"));
+    head.appendChild(btn);
+    const body = document.createElement("div");
+    body.className = "card-body";
+    while (head.nextSibling) body.appendChild(head.nextSibling);
+    card.appendChild(body);
+    const saved = cardStore("mdc_card_" + card.dataset.card);
+    setCardCollapsed(card, saved === "1");
+  });
+  updateCollapseAllBtn();
+}
+
+function translit(s) {
+  const ru = {а:"a",б:"b",в:"v",г:"g",д:"d",е:"e",ё:"e",ж:"zh",з:"z",и:"i",й:"y",к:"k",л:"l",м:"m",н:"n",о:"o",п:"p",р:"r",с:"s",т:"t",у:"u",ф:"f",х:"h",ц:"ts",ч:"ch",ш:"sh",щ:"sch",ъ:"",ы:"y",ь:"",э:"e",ю:"yu",я:"ya"};
+  return (s || "").toLowerCase().split("").map(ch => ru[ch] ?? ch).join("").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "recip";
+}
+
+initCollapsibleCards();
+loadState(); loadLog();
+</script>
+</body>
+</html>
